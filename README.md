@@ -42,6 +42,20 @@ involved. You can also install with Go:
 go install github.com/kiranojhanp/neatfolder/cmd/neatfolder@latest
 ```
 
+### Upgrading from the npm package
+
+Version 0.0.1-beta was published to npm. If you installed that, remove it first
+or its binary will shadow the Homebrew one:
+
+```bash
+# run under the Node version that installed it
+npm uninstall -g neatfolder
+brew install kiranojhanp/tap/neatfolder
+```
+
+If you use asdf, `asdf reshim` should drop the stale shim. If it persists with
+no backing binary, delete `~/.asdf/shims/neatfolder` and run `hash -r`.
+
 Or build from source:
 
 ```bash
