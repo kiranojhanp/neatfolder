@@ -2,6 +2,8 @@ package organize
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -507,4 +509,67 @@ func TestApplyExecutesTheApprovedPlanOnly(t *testing.T) {
 	mustExist(t, filepath.Join(root, "images", "a.png"))
 	mustExist(t, filepath.Join(root, "late.png"))
 	mustNotExist(t, filepath.Join(root, "images", "late.png"))
+}
+
+func TestPlannedTargetsAreUniqueCaseInsensitively(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "one", "README.md"), "1")
+	writeFile(t, filepath.Join(root, "two", "Readme.md"), "2")
+	writeFile(t, filepath.Join(root, "three", "webOS.js"), "3")
+	writeFile(t, filepath.Join(root, "four", "webos.js"), "4")
+
+	result, err := Run(context.Background(), root, Options{
+		Method: plan.MethodExtension, Recursive: true, MaxDepth: 5, DryRun: true,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	// macOS and Windows are case-insensitive but case-preserving. Two targets
+	// that differ only by case are the same file, so the plan must not contain
+	// both or the second rename fails.
+	seen := map[string]string{}
+	for _, mapping := range result.Mappings {
+		key := strings.ToLower(mapping.TargetPath)
+		if previous, ok := seen[key]; ok {
+			t.Errorf("targets collide case-insensitively:\n  %s\n  %s", previous, mapping.TargetPath)
+		}
+		seen[key] = mapping.TargetPath
+	}
+}
+
+func TestRunResolvesCaseInsensitiveCollisionsWithoutErrors(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "one", "README.md"), "1")
+	writeFile(t, filepath.Join(root, "two", "Readme.md"), "2")
+
+	result, err := Run(context.Background(), root, Options{
+		Method: plan.MethodExtension, Recursive: true, MaxDepth: 5,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if len(result.Stats.Errors) != 0 {
+		t.Errorf("errors = %v, want both files moved", result.Stats.Errors)
+	}
+	if result.Stats.FilesProcessed != 2 {
+		t.Errorf("FilesProcessed = %d, want 2", result.Stats.FilesProcessed)
+	}
+}
+
+func TestDescribeMoveFailureExplainsReadOnlyDirectories(t *testing.T) {
+	message := describeMoveFailure("/data/train/x.jpg", fs.ErrPermission)
+
+	if !strings.Contains(message, "read-only") {
+		t.Errorf("permission failure = %q, want it to mention a read-only directory", message)
+	}
+	if !strings.Contains(message, "chmod u+w") {
+		t.Errorf("permission failure = %q, want an actionable hint", message)
+	}
+
+	other := describeMoveFailure("/data/x.jpg", errors.New("boom"))
+	if strings.Contains(other, "read-only") {
+		t.Errorf("unrelated failure = %q, should not blame permissions", other)
+	}
 }

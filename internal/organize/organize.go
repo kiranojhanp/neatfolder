@@ -248,7 +248,7 @@ func planMoves(root string, files []string, opts Options, stats *Stats) []Mappin
 			}
 			target = unique
 		}
-		reserved[target] = struct{}{}
+		reserved[reservationKey(target)] = struct{}{}
 
 		mappings = append(mappings, Mapping{
 			SourcePath: path,
@@ -261,8 +261,16 @@ func planMoves(root string, files []string, opts Options, stats *Stats) []Mappin
 	return mappings
 }
 
+// reservationKey normalises a path for collision tracking. macOS and Windows
+// filesystems are case-insensitive but case-preserving, so "README.md" and
+// "Readme.md" are the same file even though the strings differ. Reserving by a
+// lower-cased key keeps two planned moves from racing for one name.
+func reservationKey(path string) string {
+	return strings.ToLower(filepath.Clean(path))
+}
+
 func pathTaken(path string, reserved map[string]struct{}) bool {
-	if _, ok := reserved[path]; ok {
+	if _, ok := reserved[reservationKey(path)]; ok {
 		return true
 	}
 	_, err := os.Lstat(path)
@@ -312,7 +320,7 @@ func apply(ctx context.Context, mappings []Mapping, opts Options, stats *Stats, 
 		}
 
 		if err := fsmove.File(m.SourcePath, m.TargetPath); err != nil {
-			stats.Errors = append(stats.Errors, fmt.Sprintf("cannot move %s: %v", m.SourcePath, err))
+			stats.Errors = append(stats.Errors, describeMoveFailure(m.SourcePath, err))
 			continue
 		}
 
@@ -320,6 +328,19 @@ func apply(ctx context.Context, mappings []Mapping, opts Options, stats *Stats, 
 		stats.BytesMoved += m.Size
 		*applied = append(*applied, m)
 	}
+}
+
+// describeMoveFailure turns a move error into something actionable. Moving a
+// file out of a directory needs write permission on that directory, which is
+// the usual cause of a permission error here.
+func describeMoveFailure(source string, err error) string {
+	if errors.Is(err, fs.ErrPermission) {
+		return fmt.Sprintf(
+			"cannot move %s: %v (the source directory is read-only; run `chmod u+w` on it and retry)",
+			source, err,
+		)
+	}
+	return fmt.Sprintf("cannot move %s: %v", source, err)
 }
 
 // StructureAfter builds the display structure for a set of completed moves.
