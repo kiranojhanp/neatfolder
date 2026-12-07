@@ -1,0 +1,20 @@
+# Example configuration for NeatFolder.
+#
+# Copy this file to one of the locations NeatFolder searches:
+#   macOS:  ~/Library/Application Support/neatfolder/config.yaml
+#   Linux:  ${XDG_CONFIG_HOME:-~/.config}/neatfolder/config.yaml
+#   or:     ./config.yaml
+#
+# Every key can also be set with an environment variable prefixed NEATFOLDER_,
+# for example NEATFOLDER_METHOD=date. Command-line flags win over both.
+
+method: extension          # extension | name | date | size
+recursive: true
+max-depth: 5               # 0 scans without a depth limit
+min-size: "0"              # accepts 1KB, 1.5MB, 2GB
+max-size: Infinity
+ignore-dotfiles: true
+output: text               # text | json
+no-color: false
+
+# db: /absolute/path/to/history.db

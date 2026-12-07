@@ -1,7 +1,12 @@
-node_modules
+# Build output
+/bin/
+/dist/
 
-dist
+# Test artifacts
+*.out
+*.test
 
-.docs
-
-test-dir*
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

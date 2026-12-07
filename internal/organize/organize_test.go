@@ -1,0 +1,412 @@
+package organize
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/kiranojhanp/neatfolder/internal/plan"
+)
+
+// writeFile creates a file with the given content, creating parents as needed.
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("creating parent of %s: %v", path, err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("writing %s: %v", path, err)
+	}
+}
+
+func mustExist(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("expected %s to exist: %v", path, err)
+	}
+}
+
+func mustNotExist(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("expected %s not to exist, stat err = %v", path, err)
+	}
+}
+
+func sortedFiles(t *testing.T, root string) []string {
+	t.Helper()
+	var files []string
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			rel, relErr := filepath.Rel(root, path)
+			if relErr != nil {
+				return relErr
+			}
+			files = append(files, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walking %s: %v", root, err)
+	}
+	sort.Strings(files)
+	return files
+}
+
+func TestScanNonRecursiveFindsOnlyTopLevelFiles(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a.txt"), "a")
+	writeFile(t, filepath.Join(root, "nested", "b.txt"), "b")
+
+	files, err := Scan(root, Options{Method: plan.MethodExtension, MaxDepth: 5})
+	if err != nil {
+		t.Fatalf("Scan returned error: %v", err)
+	}
+
+	if len(files) != 1 || filepath.Base(files[0]) != "a.txt" {
+		t.Errorf("Scan = %v, want only a.txt", files)
+	}
+}
+
+func TestScanRecursiveFindsNestedFiles(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a.txt"), "a")
+	writeFile(t, filepath.Join(root, "nested", "b.txt"), "b")
+
+	files, err := Scan(root, Options{Method: plan.MethodExtension, Recursive: true, MaxDepth: 5})
+	if err != nil {
+		t.Fatalf("Scan returned error: %v", err)
+	}
+
+	if len(files) != 2 {
+		t.Errorf("Scan found %d files, want 2: %v", len(files), files)
+	}
+}
+
+func TestScanRespectsMaxDepth(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "top.txt"), "0")
+	writeFile(t, filepath.Join(root, "d1", "one.txt"), "1")
+	writeFile(t, filepath.Join(root, "d1", "d2", "two.txt"), "2")
+
+	files, err := Scan(root, Options{Method: plan.MethodExtension, Recursive: true, MaxDepth: 1})
+	if err != nil {
+		t.Fatalf("Scan returned error: %v", err)
+	}
+
+	var names []string
+	for _, f := range files {
+		names = append(names, filepath.Base(f))
+	}
+	sort.Strings(names)
+
+	want := []string{"one.txt", "top.txt"}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Errorf("Scan(MaxDepth=1) = %v, want %v", names, want)
+	}
+}
+
+func TestScanSkipsDotfilesAndDotDirectories(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "visible.txt"), "v")
+	writeFile(t, filepath.Join(root, ".hidden.txt"), "h")
+	writeFile(t, filepath.Join(root, ".git", "config"), "c")
+
+	files, err := Scan(root, Options{
+		Method: plan.MethodExtension, Recursive: true, MaxDepth: 5, IgnoreDotfiles: true,
+	})
+	if err != nil {
+		t.Fatalf("Scan returned error: %v", err)
+	}
+
+	if len(files) != 1 || filepath.Base(files[0]) != "visible.txt" {
+		t.Errorf("Scan = %v, want only visible.txt", files)
+	}
+}
+
+func TestScanMissingRootReturnsError(t *testing.T) {
+	_, err := Scan(filepath.Join(t.TempDir(), "does-not-exist"), Options{MaxDepth: 5})
+	if err == nil {
+		t.Fatal("Scan on a missing directory returned nil error")
+	}
+}
+
+func TestRunDryRunMovesNothing(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "photo.png"), "img")
+	writeFile(t, filepath.Join(root, "notes.md"), "doc")
+
+	result, err := Run(context.Background(), root, Options{
+		Method: plan.MethodExtension, MaxDepth: 5, DryRun: true,
+	})
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+
+	mustExist(t, filepath.Join(root, "photo.png"))
+	mustExist(t, filepath.Join(root, "notes.md"))
+	mustNotExist(t, filepath.Join(root, "images"))
+
+	if result.Stats.FilesProcessed != 2 {
+		t.Errorf("FilesProcessed = %d, want 2", result.Stats.FilesProcessed)
+	}
+
+	// The dry run still reports the planned structure.
+	base := filepath.Base(root)
+	if got := result.After[base+"/images"]; len(got) != 1 || got[0] != "photo.png" {
+		t.Errorf("After[images] = %v, want [photo.png]", got)
+	}
+}
+
+func TestRunMovesFilesIntoCategoryDirectories(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "photo.png"), "img")
+	writeFile(t, filepath.Join(root, "notes.md"), "doc")
+	writeFile(t, filepath.Join(root, "mystery.xyz"), "other")
+
+	result, err := Run(context.Background(), root, Options{
+		Method: plan.MethodExtension, MaxDepth: 5,
+	})
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+
+	mustExist(t, filepath.Join(root, "images", "photo.png"))
+	mustExist(t, filepath.Join(root, "documents", "notes.md"))
+	mustExist(t, filepath.Join(root, "others", "mystery.xyz"))
+
+	if len(result.Stats.Errors) != 0 {
+		t.Errorf("unexpected errors: %v", result.Stats.Errors)
+	}
+	if result.Stats.FilesProcessed != 3 {
+		t.Errorf("FilesProcessed = %d, want 3", result.Stats.FilesProcessed)
+	}
+
+	content, err := os.ReadFile(filepath.Join(root, "images", "photo.png"))
+	if err != nil {
+		t.Fatalf("reading moved file: %v", err)
+	}
+	if string(content) != "img" {
+		t.Errorf("moved file content = %q, want %q", content, "img")
+	}
+}
+
+func TestRunResolvesNameCollisionsWithoutDataLoss(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "one", "dup.txt"), "first")
+	writeFile(t, filepath.Join(root, "two", "dup.txt"), "second")
+
+	_, err := Run(context.Background(), root, Options{
+		Method: plan.MethodExtension, Recursive: true, MaxDepth: 5,
+	})
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+
+	original := filepath.Join(root, "documents", "dup.txt")
+	renamed := filepath.Join(root, "documents", "dup (1).txt")
+
+	firstContent, err := os.ReadFile(original)
+	if err != nil {
+		t.Fatalf("reading %s: %v", original, err)
+	}
+	secondContent, err := os.ReadFile(renamed)
+	if err != nil {
+		t.Fatalf("reading %s: %v", renamed, err)
+	}
+
+	if string(firstContent) == string(secondContent) {
+		t.Fatalf("collision overwrote data: both files contain %q", firstContent)
+	}
+
+	got := map[string]string{
+		"first":  string(firstContent),
+		"second": string(secondContent),
+	}
+	if got["first"] != "first" && got["first"] != "second" {
+		t.Errorf("unexpected content set: %v", got)
+	}
+	if !((string(firstContent) == "first" && string(secondContent) == "second") ||
+		(string(firstContent) == "second" && string(secondContent) == "first")) {
+		t.Errorf("contents = %q / %q, want both originals preserved", firstContent, secondContent)
+	}
+}
+
+func TestRunSkipsFilesAlreadyInPlace(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "images", "a.png"), "a")
+
+	result, err := Run(context.Background(), root, Options{
+		Method: plan.MethodExtension, Recursive: true, MaxDepth: 5,
+	})
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+
+	mustExist(t, filepath.Join(root, "images", "a.png"))
+	if result.Stats.FilesProcessed != 0 {
+		t.Errorf("FilesProcessed = %d, want 0", result.Stats.FilesProcessed)
+	}
+	if len(result.Stats.Skipped) == 0 {
+		t.Error("expected the already-organised file to be reported as skipped")
+	}
+}
+
+func TestRunFiltersBySize(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "tiny.bin"), strings.Repeat("x", 10))
+	writeFile(t, filepath.Join(root, "huge.bin"), strings.Repeat("x", 5000))
+	writeFile(t, filepath.Join(root, "just-right.bin"), strings.Repeat("x", 500))
+
+	result, err := Run(context.Background(), root, Options{
+		Method: plan.MethodExtension, MaxDepth: 5, MinSize: 100, MaxSize: 1000,
+	})
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+
+	mustNotExist(t, filepath.Join(root, "others", "tiny.bin"))
+	mustNotExist(t, filepath.Join(root, "others", "huge.bin"))
+	mustExist(t, filepath.Join(root, "others", "just-right.bin"))
+
+	if result.Stats.FilesProcessed != 1 {
+		t.Errorf("FilesProcessed = %d, want 1", result.Stats.FilesProcessed)
+	}
+
+	joined := strings.Join(result.Stats.Skipped, "\n")
+	if !strings.Contains(joined, "tiny.bin") || !strings.Contains(joined, "huge.bin") {
+		t.Errorf("Skipped = %v, want both tiny.bin and huge.bin", result.Stats.Skipped)
+	}
+}
+
+func TestRunDateMethodCreatesNestedDirectories(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "report.pdf"), "r")
+
+	if _, err := Run(context.Background(), root, Options{
+		Method: plan.MethodDate, MaxDepth: 5,
+	}); err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+
+	matches, err := filepath.Glob(filepath.Join(root, "documents", "*", "*", "report.pdf"))
+	if err != nil {
+		t.Fatalf("glob: %v", err)
+	}
+	if len(matches) != 1 {
+		t.Errorf("expected exactly one documents/<year>/<month>/report.pdf, found %v", matches)
+	}
+}
+
+func TestRunNameMethodUsesFirstLetter(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "Report.pdf"), "r")
+	writeFile(t, filepath.Join(root, "2024.csv"), "c")
+
+	if _, err := Run(context.Background(), root, Options{
+		Method: plan.MethodName, MaxDepth: 5,
+	}); err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+
+	mustExist(t, filepath.Join(root, "r", "Report.pdf"))
+	mustExist(t, filepath.Join(root, "2", "2024.csv"))
+}
+
+func TestRunRecordsBeforeAndAfterStructures(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a.png"), "a")
+	writeFile(t, filepath.Join(root, "sub", "b.md"), "b")
+
+	result, err := Run(context.Background(), root, Options{
+		Method: plan.MethodExtension, Recursive: true, MaxDepth: 5, DryRun: true,
+	})
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+
+	base := filepath.Base(root)
+
+	if got := result.Before[base]; len(got) != 1 || got[0] != "a.png" {
+		t.Errorf("Before[root] = %v, want [a.png]", got)
+	}
+	if got := result.Before[base+"/sub"]; len(got) != 1 || got[0] != "b.md" {
+		t.Errorf("Before[root/sub] = %v, want [b.md]", got)
+	}
+	if got := result.After[base+"/images"]; len(got) != 1 || got[0] != "a.png" {
+		t.Errorf("After[images] = %v, want [a.png]", got)
+	}
+	if got := result.After[base+"/documents"]; len(got) != 1 || got[0] != "b.md" {
+		t.Errorf("After[documents] = %v, want [b.md]", got)
+	}
+}
+
+func TestRunCountsBytesMoved(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a.png"), "12345")
+	writeFile(t, filepath.Join(root, "b.png"), "123")
+
+	result, err := Run(context.Background(), root, Options{
+		Method: plan.MethodExtension, MaxDepth: 5,
+	})
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+
+	if result.Stats.BytesMoved != 8 {
+		t.Errorf("BytesMoved = %d, want 8", result.Stats.BytesMoved)
+	}
+}
+
+func TestRunReturnsErrorWhenContextCancelled(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a.png"), "a")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := Run(ctx, root, Options{Method: plan.MethodExtension, MaxDepth: 5}); err == nil {
+		t.Fatal("Run with a cancelled context returned nil error")
+	}
+
+	// Nothing should have moved.
+	mustExist(t, filepath.Join(root, "a.png"))
+}
+
+func TestRunIsIdempotentAcrossInvocations(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a.png"), "a")
+	writeFile(t, filepath.Join(root, "n.md"), "n")
+
+	opts := Options{Method: plan.MethodExtension, Recursive: true, MaxDepth: 5}
+
+	first, err := Run(context.Background(), root, opts)
+	if err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	if first.Stats.FilesProcessed != 2 {
+		t.Fatalf("first FilesProcessed = %d, want 2", first.Stats.FilesProcessed)
+	}
+
+	second, err := Run(context.Background(), root, opts)
+	if err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	if second.Stats.FilesProcessed != 0 {
+		t.Errorf("second FilesProcessed = %d, want 0 (nothing left to move)", second.Stats.FilesProcessed)
+	}
+	if len(second.Stats.Errors) != 0 {
+		t.Errorf("second run errors = %v, want none", second.Stats.Errors)
+	}
+
+	want := []string{"documents/n.md", "images/a.png"}
+	if got := sortedFiles(t, root); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("files = %v, want %v", got, want)
+	}
+}
