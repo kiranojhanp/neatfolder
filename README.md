@@ -135,6 +135,10 @@ PLAN /Users/you/Downloads
 second was given a numeric suffix instead of overwriting the first. `skip`
 always carries a reason.
 
+The plan you approve is the plan that executes. The apply phase does not
+re-scan, so files that appear while the confirmation prompt is open are left
+alone rather than moved as a surprise.
+
 To verify mechanically, ask for JSON, apply, then compare:
 
 ```bash

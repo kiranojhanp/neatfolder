@@ -478,3 +478,33 @@ func TestRunReportsAppliedMappings(t *testing.T) {
 			result.Applied[0].TargetPath, result.Mappings[0].TargetPath)
 	}
 }
+
+func TestApplyExecutesTheApprovedPlanOnly(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a.png"), "a")
+
+	preview, err := Run(context.Background(), root, Options{
+		Method: plan.MethodExtension, MaxDepth: 5, DryRun: true,
+	})
+	if err != nil {
+		t.Fatalf("preview: %v", err)
+	}
+
+	// A file appears after the user saw the preview. Applying the approved
+	// plan must not sweep it up as a surprise.
+	writeFile(t, filepath.Join(root, "late.png"), "late")
+
+	result, err := Apply(context.Background(), preview, Options{
+		Method: plan.MethodExtension, MaxDepth: 5,
+	})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+
+	if len(result.Applied) != 1 {
+		t.Errorf("Applied = %d moves, want 1 (only the approved file)", len(result.Applied))
+	}
+	mustExist(t, filepath.Join(root, "images", "a.png"))
+	mustExist(t, filepath.Join(root, "late.png"))
+	mustNotExist(t, filepath.Join(root, "images", "late.png"))
+}

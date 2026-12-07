@@ -173,6 +173,34 @@ func Run(ctx context.Context, root string, opts Options) (Result, error) {
 	return result, nil
 }
 
+// Apply executes a plan that was produced by an earlier Run, for example after
+// the user reviewed a dry run. It moves exactly the planned files: anything
+// that appeared in the directory after planning is deliberately left alone, so
+// what the user approved is what runs.
+func Apply(ctx context.Context, planned Result, opts Options) (Result, error) {
+	started := time.Now()
+
+	result := Result{
+		Root:     planned.Root,
+		Method:   planned.Method,
+		Mappings: planned.Mappings,
+		Before:   planned.Before,
+		After:    map[string][]string{},
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+
+	apply(ctx, result.Mappings, opts, &result.Stats, &result.Applied)
+	result.After = StructureAfter(result.Root, result.Applied)
+	result.Duration = time.Since(started)
+
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
 // planMoves builds the list of moves, applying filters and resolving clashes.
 func planMoves(root string, files []string, opts Options, stats *Stats) []Mapping {
 	mappings := make([]Mapping, 0, len(files))

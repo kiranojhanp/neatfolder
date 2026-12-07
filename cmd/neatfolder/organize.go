@@ -119,7 +119,9 @@ func (a *app) runOrganize(_ *cobra.Command, args []string) error {
 	opts.DryRun = false
 	progress := ui.NewProgress(a.errOut, verbose && a.interactive)
 	progress.Start(fmt.Sprintf("🚀 Organizing %d files", len(preview.Mappings)))
-	result, err := organize.Run(a.ctx, directory, opts)
+	// Apply the exact plan the user approved rather than scanning again, so a
+	// file that appears while the prompt is open is not swept up as a surprise.
+	result, err := organize.Apply(a.ctx, preview, opts)
 	progress.Stop()
 
 	// Record whatever actually moved, even when the run was interrupted, so a
