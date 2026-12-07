@@ -140,9 +140,13 @@ To verify mechanically, ask for JSON, apply, then compare:
 ```bash
 neatfolder ~/Downloads --dry-run --output json > plan.json
 neatfolder ~/Downloads --yes --quiet
-jq -r '.mappings[] | "\(.source)	\(.target)"' plan.json | while IFS=$'	' read -r src dst; do
-  [ -e "$dst" ] && { [ ! -e "$src" ] || [ "$src" = "$dst" ]; } || echo "MISMATCH: $src"
-done
+jq -r '.mappings[] | "\(.source)\t\(.target)"' plan.json |
+  while IFS=$'\t' read -r src dst; do
+    if [ -e "$dst" ] && { [ ! -e "$src" ] || [ "$src" = "$dst" ]; }; then
+      continue
+    fi
+    echo "MISMATCH: $src"
+  done
 ```
 
 A real run reports `"applied": true`, the moves that actually happened, and the
