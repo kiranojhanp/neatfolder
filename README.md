@@ -227,7 +227,7 @@ Progress and diagnostics always go to stderr; data goes to stdout.
 | Code | Meaning                                              |
 | ---- | ---------------------------------------------------- |
 | 0    | Success                                              |
-| 1    | Runtime failure (I/O error, database error, …)        |
+| 1    | Runtime failure, or a run where some files could not be moved |
 | 2    | Usage error (bad flag, bad method, refused prompt)    |
 | 130  | Interrupted (Ctrl-C)                                  |
 

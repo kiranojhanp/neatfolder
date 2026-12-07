@@ -688,3 +688,52 @@ func TestLargePreviewIsTruncated(t *testing.T) {
 		t.Errorf("preview printed %d lines, want a bounded amount", lines)
 	}
 }
+
+// readOnlyFixture creates a directory containing one file in a read-only
+// subdirectory, so moving the file out is impossible for a normal user.
+func readOnlyFixture(t *testing.T) (dir, db string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root can write to read-only directories")
+	}
+
+	dir = t.TempDir()
+	db = filepath.Join(t.TempDir(), "history.db")
+	locked := filepath.Join(dir, "locked")
+	writeFile(t, filepath.Join(locked, "a.jpg"), "x")
+	if err := os.Chmod(locked, 0o555); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+
+	return dir, db
+}
+
+func TestFailedMovesExitNonZero(t *testing.T) {
+	dir, db := readOnlyFixture(t)
+
+	r := newRunner()
+	err := r.run(dir, "--recursive", "--yes", "--db", db, "--no-color")
+	if err == nil {
+		t.Fatal("a run with a failed move exited successfully")
+	}
+
+	var exit *exitError
+	if !asExitError(err, &exit) || exit.code != 1 {
+		t.Errorf("error = %v, want a runtime failure (exit 1)", err)
+	}
+}
+
+func TestQuietStillReportsErrors(t *testing.T) {
+	dir, db := readOnlyFixture(t)
+
+	r := newRunner()
+	if err := r.run(dir, "--recursive", "--yes", "--quiet", "--db", db, "--no-color"); err == nil {
+		t.Fatal("expected the run to fail")
+	}
+
+	// Quiet suppresses the preview and summary, never diagnostics.
+	if !strings.Contains(r.errOut(), "read-only") {
+		t.Errorf("stderr = %q, want an explanation of the read-only directory", r.errOut())
+	}
+}

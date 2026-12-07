@@ -98,6 +98,7 @@ func (a *app) runOrganize(_ *cobra.Command, args []string) error {
 		if jsonMode {
 			return a.writeJSON(resultView(preview, false, 0))
 		}
+		a.reportErrors(theme, preview.Stats.Errors, verbose, jsonMode)
 		ui.WriteSummary(a.out, preview.Stats, preview.Duration, verbose)
 		return nil
 	}
@@ -148,15 +149,38 @@ func (a *app) runOrganize(_ *cobra.Command, args []string) error {
 	}
 
 	if jsonMode {
-		return a.writeJSON(resultView(result, true, operationID))
+		if writeErr := a.writeJSON(resultView(result, true, operationID)); writeErr != nil {
+			return writeErr
+		}
+	} else {
+		a.reportErrors(theme, result.Stats.Errors, verbose, jsonMode)
+		ui.WriteSummary(a.out, result.Stats, result.Duration, verbose)
+		fmt.Fprintf(a.out, "%s\n", theme.Success(fmt.Sprintf(
+			"✅ Organization complete: %s files processed.",
+			theme.Bold(strconv.Itoa(result.Stats.FilesProcessed)),
+		)))
 	}
 
-	ui.WriteSummary(a.out, result.Stats, result.Duration, verbose)
-	fmt.Fprintf(a.out, "%s\n", theme.Success(fmt.Sprintf(
-		"✅ Organization complete: %s files processed.",
-		theme.Bold(strconv.Itoa(result.Stats.FilesProcessed)),
-	)))
+	// A run where some files could not be moved is not a success for a script.
+	if len(result.Stats.Errors) > 0 {
+		return &exitError{
+			code:    1,
+			message: fmt.Sprintf("%d file(s) could not be moved", len(result.Stats.Errors)),
+		}
+	}
 	return nil
+}
+
+// reportErrors writes diagnostics to stderr whenever the summary will not show
+// them, so --quiet and --output plan never hide a failure.
+func (a *app) reportErrors(theme *ui.Theme, problems []string, verbose, jsonMode bool) {
+	if len(problems) == 0 || jsonMode || verbose {
+		return
+	}
+	fmt.Fprintf(a.errOut, "%s\n", theme.Error(fmt.Sprintf("❌ %d problem(s):", len(problems))))
+	for _, problem := range problems {
+		fmt.Fprintf(a.errOut, "   %s\n", problem)
+	}
 }
 
 // recordOperation writes the run to the history database and returns the
