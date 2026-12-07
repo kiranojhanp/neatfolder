@@ -32,6 +32,13 @@ Directories created: 3
 ## Install
 
 ```bash
+brew install kiranojhanp/tap/neatfolder
+```
+
+The formula builds from source, so no prebuilt binary or notarisation is
+involved. You can also install with Go:
+
+```bash
 go install github.com/kiranojhanp/neatfolder/cmd/neatfolder@latest
 ```
 

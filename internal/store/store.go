@@ -46,20 +46,28 @@ type Stats struct {
 	AvailableRedos      int
 }
 
-// UndoOutcome reports what an undo attempt did.
+// UndoOutcome reports what an undo attempt did. Undone is only true when every
+// file was restored; a partial restore is reported through Failed so the caller
+// can exit noisily and leave the operation undoable.
 type UndoOutcome struct {
-	Undone        bool
-	FilesRestored int
-	OperationID   int64
-	Reason        string
+	Undone          bool
+	Attempted       int
+	FilesRestored   int
+	AlreadyRestored int
+	Failed          []string
+	OperationID     int64
+	Reason          string
 }
 
 // RedoOutcome reports what a redo attempt did.
 type RedoOutcome struct {
-	Redone      bool
-	FilesMoved  int
-	OperationID int64
-	Reason      string
+	Redone       bool
+	Attempted    int
+	FilesMoved   int
+	AlreadyMoved int
+	Failed       []string
+	OperationID  int64
+	Reason       string
 }
 
 // Store owns the database connection.
@@ -155,7 +163,15 @@ func (s *Store) Close() error {
 }
 
 // RecordFromResult converts an organizer run into a history record.
+// RecordFromResult converts an organizer run into a history record. It records
+// only the moves that actually happened, so a run interrupted halfway through
+// still leaves an undoable history entry for the files that moved.
 func RecordFromResult(result organize.Result) Record {
+	applied := result.Applied
+	if applied == nil {
+		applied = result.Mappings
+	}
+
 	return Record{
 		Directory:      result.Root,
 		Method:         string(result.Method),
@@ -163,8 +179,8 @@ func RecordFromResult(result organize.Result) Record {
 		BytesMoved:     result.Stats.BytesMoved,
 		Duration:       result.Duration.Seconds(),
 		Before:         result.Before,
-		After:          result.After,
-		Mappings:       result.Mappings,
+		After:          organize.StructureAfter(result.Root, applied),
+		Mappings:       applied,
 		Errors:         result.Stats.Errors,
 		Skipped:        result.Stats.Skipped,
 	}
@@ -280,19 +296,50 @@ func (s *Store) Undo(id int64) (UndoOutcome, error) {
 		return UndoOutcome{Reason: "operation has already been undone"}, nil
 	}
 
+	attempted := 0
 	restored := 0
+	alreadyRestored := 0
+	var failed []string
+
 	for i := len(target.Mappings) - 1; i >= 0; i-- {
 		mapping := target.Mappings[i]
+		attempted++
+
 		if _, statErr := os.Lstat(mapping.TargetPath); statErr != nil {
+			// A previous attempt may have restored this file already. That is
+			// success, not failure, which makes retries idempotent.
+			if _, sourceErr := os.Lstat(mapping.SourcePath); sourceErr == nil {
+				alreadyRestored++
+				continue
+			}
+			failed = append(failed, fmt.Sprintf("%s (no longer at its target)", mapping.TargetPath))
 			continue
 		}
 		if mkErr := os.MkdirAll(filepath.Dir(mapping.SourcePath), 0o755); mkErr != nil {
+			failed = append(failed, fmt.Sprintf("%s (cannot create %s: %v)",
+				mapping.TargetPath, filepath.Dir(mapping.SourcePath), mkErr))
 			continue
 		}
 		if moveErr := fsmove.File(mapping.TargetPath, mapping.SourcePath); moveErr != nil {
+			failed = append(failed, fmt.Sprintf("%s (%v)", mapping.TargetPath, moveErr))
 			continue
 		}
 		restored++
+	}
+
+	if len(failed) > 0 {
+		// Do not log the undo: the operation must stay undoable so the user can
+		// resolve the problem and retry. Files already restored are skipped on
+		// the retry, which makes a second attempt safe.
+		return UndoOutcome{
+			Undone:          false,
+			Attempted:       attempted,
+			FilesRestored:   restored,
+			AlreadyRestored: alreadyRestored,
+			Failed:          failed,
+			Reason: fmt.Sprintf("restored %d of %d files; %d could not be restored",
+				restored, attempted, len(failed)),
+		}, nil
 	}
 
 	undoID, err := s.logInverse(target, restored, true, target.ID)
@@ -300,7 +347,13 @@ func (s *Store) Undo(id int64) (UndoOutcome, error) {
 		return UndoOutcome{}, err
 	}
 
-	return UndoOutcome{Undone: true, FilesRestored: restored, OperationID: undoID}, nil
+	return UndoOutcome{
+		Undone:          true,
+		Attempted:       attempted,
+		FilesRestored:   restored,
+		AlreadyRestored: alreadyRestored,
+		OperationID:     undoID,
+	}, nil
 }
 
 // Redo re-applies an operation that was previously undone. Pass 0 to target
@@ -331,18 +384,44 @@ func (s *Store) Redo(undoID int64) (RedoOutcome, error) {
 		return RedoOutcome{Reason: "original operation not found"}, nil
 	}
 
+	attempted := 0
 	moved := 0
+	alreadyMoved := 0
+	var failed []string
+
 	for _, mapping := range original.Mappings {
+		attempted++
+
 		if _, statErr := os.Lstat(mapping.SourcePath); statErr != nil {
+			// A previous attempt may have moved this file already.
+			if _, targetErr := os.Lstat(mapping.TargetPath); targetErr == nil {
+				alreadyMoved++
+				continue
+			}
+			failed = append(failed, fmt.Sprintf("%s (no longer at its source)", mapping.SourcePath))
 			continue
 		}
 		if mkErr := os.MkdirAll(filepath.Dir(mapping.TargetPath), 0o755); mkErr != nil {
+			failed = append(failed, fmt.Sprintf("%s (cannot create %s: %v)",
+				mapping.SourcePath, filepath.Dir(mapping.TargetPath), mkErr))
 			continue
 		}
 		if moveErr := fsmove.File(mapping.SourcePath, mapping.TargetPath); moveErr != nil {
+			failed = append(failed, fmt.Sprintf("%s (%v)", mapping.SourcePath, moveErr))
 			continue
 		}
 		moved++
+	}
+
+	if len(failed) > 0 {
+		return RedoOutcome{
+			Redone:     false,
+			Attempted:  attempted,
+			FilesMoved: moved,
+			Failed:     failed,
+			Reason: fmt.Sprintf("moved %d of %d files; %d could not be moved",
+				moved, attempted, len(failed)),
+		}, nil
 	}
 
 	redoID, err := s.logInverse(original, moved, false, undo.ID)
@@ -350,7 +429,13 @@ func (s *Store) Redo(undoID int64) (RedoOutcome, error) {
 		return RedoOutcome{}, err
 	}
 
-	return RedoOutcome{Redone: true, FilesMoved: moved, OperationID: redoID}, nil
+	return RedoOutcome{
+		Redone:       true,
+		Attempted:    attempted,
+		FilesMoved:   moved,
+		AlreadyMoved: alreadyMoved,
+		OperationID:  redoID,
+	}, nil
 }
 
 // Stats aggregates the history.

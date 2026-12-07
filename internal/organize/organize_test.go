@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -411,5 +412,39 @@ func TestRunIsIdempotentAcrossInvocations(t *testing.T) {
 	want := []string{"documents/n.md", "images/a.png"}
 	if got := sortedFiles(t, root); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("files = %v, want %v", got, want)
+	}
+}
+
+func TestStructureAfterUsesOnlyAppliedMappings(t *testing.T) {
+	root := "/tmp/demo"
+	first := Mapping{SourcePath: "/tmp/demo/a.png", TargetPath: "/tmp/demo/images/a.png", Size: 1}
+	second := Mapping{SourcePath: "/tmp/demo/b.png", TargetPath: "/tmp/demo/images/b.png", Size: 1}
+
+	// A cancelled run has planned both but applied only the first.
+	got := StructureAfter(root, []Mapping{first, second}[0:1])
+
+	want := map[string][]string{"demo/images": {"a.png"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("StructureAfter = %v, want %v", got, want)
+	}
+}
+
+func TestRunReportsAppliedMappings(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a.png"), "a")
+
+	result, err := Run(context.Background(), root, Options{
+		Method: plan.MethodExtension, MaxDepth: 5,
+	})
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+
+	if len(result.Applied) != 1 {
+		t.Fatalf("Applied = %d mappings, want 1", len(result.Applied))
+	}
+	if result.Applied[0].TargetPath != result.Mappings[0].TargetPath {
+		t.Errorf("Applied target = %q, want %q",
+			result.Applied[0].TargetPath, result.Mappings[0].TargetPath)
 	}
 }

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -93,11 +95,22 @@ func (a *app) runOrganize(_ *cobra.Command, args []string) error {
 	progress.Start(fmt.Sprintf("🚀 Organizing %d files", len(preview.Mappings)))
 	result, err := organize.Run(a.ctx, directory, opts)
 	progress.Stop()
-	if err != nil {
-		return err
+
+	// Record whatever actually moved, even when the run was interrupted, so a
+	// partial operation can still be undone.
+	if len(result.Applied) > 0 {
+		a.recordOperation(theme, result)
 	}
 
-	a.recordOperation(theme, result)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			fmt.Fprintf(a.out, "%s\n", theme.Warning(fmt.Sprintf(
+				"⚠️  Interrupted after moving %d of %d files. Run 'neatfolder undo' to restore them.",
+				len(result.Applied), len(result.Mappings),
+			)))
+		}
+		return err
+	}
 
 	ui.WriteSummary(a.out, result.Stats, result.Duration, verbose)
 	fmt.Fprintf(a.out, "%s\n", theme.Success(fmt.Sprintf(

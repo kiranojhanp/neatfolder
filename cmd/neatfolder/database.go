@@ -47,23 +47,45 @@ func (a *app) undoCmd() *cobra.Command {
 				return err
 			}
 
+			partial := !outcome.Undone && outcome.FilesRestored > 0
+			theme := a.theme()
+
 			if a.wantJSON() {
-				return a.writeJSON(undoJSON{
-					Undone:        outcome.Undone,
-					FilesRestored: outcome.FilesRestored,
-					OperationID:   outcome.OperationID,
-					Reason:        outcome.Reason,
-				})
+				if err := a.writeJSON(undoJSON{
+					Undone:          outcome.Undone,
+					Attempted:       outcome.Attempted,
+					FilesRestored:   outcome.FilesRestored,
+					AlreadyRestored: outcome.AlreadyRestored,
+					Failed:          outcome.Failed,
+					OperationID:     outcome.OperationID,
+					Reason:          outcome.Reason,
+				}); err != nil {
+					return err
+				}
+				if partial {
+					return &exitError{code: 1, message: "undo incomplete"}
+				}
+				return nil
 			}
 
-			theme := a.theme()
+			if partial {
+				fmt.Fprintf(a.out, "%s\n", theme.Error("❌ Undo incomplete: "+outcome.Reason))
+				for _, failure := range outcome.Failed {
+					fmt.Fprintf(a.out, "   %s\n", failure)
+				}
+				fmt.Fprintln(a.out, "   The operation is still recorded: fix the problem, then run undo again.")
+				return &exitError{code: 1, message: "undo incomplete"}
+			}
 			if !outcome.Undone {
 				fmt.Fprintf(a.out, "%s\n", theme.Warning("⚠️  "+outcome.Reason))
 				return nil
 			}
-			fmt.Fprintf(a.out, "%s\n", theme.Success(fmt.Sprintf(
-				"✅ Undo completed: %s files restored", theme.Bold(strconv.Itoa(outcome.FilesRestored)),
-			)))
+			summary := fmt.Sprintf("✅ Undo completed: %s files restored",
+				theme.Bold(strconv.Itoa(outcome.FilesRestored)))
+			if outcome.AlreadyRestored > 0 {
+				summary += fmt.Sprintf(" (%d already in place)", outcome.AlreadyRestored)
+			}
+			fmt.Fprintf(a.out, "%s\n", theme.Success(summary))
 			fmt.Fprintf(a.out, "%s\n", theme.Info(fmt.Sprintf(
 				"📝 Undo logged with ID: %s", theme.Bold(strconv.FormatInt(outcome.OperationID, 10)),
 			)))
@@ -94,23 +116,45 @@ func (a *app) redoCmd() *cobra.Command {
 				return err
 			}
 
+			partial := !outcome.Redone && outcome.FilesMoved > 0
+			theme := a.theme()
+
 			if a.wantJSON() {
-				return a.writeJSON(redoJSON{
-					Redone:      outcome.Redone,
-					FilesMoved:  outcome.FilesMoved,
-					OperationID: outcome.OperationID,
-					Reason:      outcome.Reason,
-				})
+				if err := a.writeJSON(redoJSON{
+					Redone:       outcome.Redone,
+					Attempted:    outcome.Attempted,
+					FilesMoved:   outcome.FilesMoved,
+					AlreadyMoved: outcome.AlreadyMoved,
+					Failed:       outcome.Failed,
+					OperationID:  outcome.OperationID,
+					Reason:       outcome.Reason,
+				}); err != nil {
+					return err
+				}
+				if partial {
+					return &exitError{code: 1, message: "redo incomplete"}
+				}
+				return nil
 			}
 
-			theme := a.theme()
+			if partial {
+				fmt.Fprintf(a.out, "%s\n", theme.Error("❌ Redo incomplete: "+outcome.Reason))
+				for _, failure := range outcome.Failed {
+					fmt.Fprintf(a.out, "   %s\n", failure)
+				}
+				fmt.Fprintln(a.out, "   The undo is still recorded: fix the problem, then run redo again.")
+				return &exitError{code: 1, message: "redo incomplete"}
+			}
 			if !outcome.Redone {
 				fmt.Fprintf(a.out, "%s\n", theme.Warning("⚠️  "+outcome.Reason))
 				return nil
 			}
-			fmt.Fprintf(a.out, "%s\n", theme.Success(fmt.Sprintf(
-				"✅ Redo completed: %s files moved", theme.Bold(strconv.Itoa(outcome.FilesMoved)),
-			)))
+			summary := fmt.Sprintf("✅ Redo completed: %s files moved",
+				theme.Bold(strconv.Itoa(outcome.FilesMoved)))
+			if outcome.AlreadyMoved > 0 {
+				summary += fmt.Sprintf(" (%d already in place)", outcome.AlreadyMoved)
+			}
+			fmt.Fprintf(a.out, "%s\n", theme.Success(summary))
 			fmt.Fprintf(a.out, "%s\n", theme.Info(fmt.Sprintf(
 				"📝 Redo logged with ID: %s", theme.Bold(strconv.FormatInt(outcome.OperationID, 10)),
 			)))
@@ -377,17 +421,23 @@ func (a *app) clearCmd() *cobra.Command {
 }
 
 type undoJSON struct {
-	Undone        bool   `json:"undone"`
-	FilesRestored int    `json:"filesRestored"`
-	OperationID   int64  `json:"operationId,omitempty"`
-	Reason        string `json:"reason,omitempty"`
+	Undone          bool     `json:"undone"`
+	Attempted       int      `json:"attempted"`
+	FilesRestored   int      `json:"filesRestored"`
+	AlreadyRestored int      `json:"alreadyRestored,omitempty"`
+	Failed          []string `json:"failed,omitempty"`
+	OperationID     int64    `json:"operationId,omitempty"`
+	Reason          string   `json:"reason,omitempty"`
 }
 
 type redoJSON struct {
-	Redone      bool   `json:"redone"`
-	FilesMoved  int    `json:"filesMoved"`
-	OperationID int64  `json:"operationId,omitempty"`
-	Reason      string `json:"reason,omitempty"`
+	Redone       bool     `json:"redone"`
+	Attempted    int      `json:"attempted"`
+	FilesMoved   int      `json:"filesMoved"`
+	AlreadyMoved int      `json:"alreadyMoved,omitempty"`
+	Failed       []string `json:"failed,omitempty"`
+	OperationID  int64    `json:"operationId,omitempty"`
+	Reason       string   `json:"reason,omitempty"`
 }
 
 type historyJSON struct {

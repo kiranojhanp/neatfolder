@@ -60,10 +60,14 @@ type Result struct {
 	Root     string
 	Method   plan.Method
 	Duration time.Duration
+	// Mappings is everything the run planned to move.
 	Mappings []Mapping
-	Before   map[string][]string
-	After    map[string][]string
-	Stats    Stats
+	// Applied is the subset that actually moved. On success it equals
+	// Mappings; after an interruption it is the honest record of progress.
+	Applied []Mapping
+	Before  map[string][]string
+	After   map[string][]string
+	Stats   Stats
 }
 
 // Scan returns the absolute paths of files under root that match opts.
@@ -154,18 +158,14 @@ func Run(ctx context.Context, root string, opts Options) (Result, error) {
 
 	result.Mappings = planMoves(absRoot, files, opts, &result.Stats)
 
-	// The planned structure is computed before applying so that a dry run
-	// reports exactly what a real run would produce.
-	for _, m := range result.Mappings {
-		key := relativeKey(absRoot, filepath.Dir(m.TargetPath))
-		result.After[key] = append(result.After[key], filepath.Base(m.TargetPath))
-	}
-	sortStructure(result.After)
-
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	apply(ctx, result.Mappings, opts, &result.Stats)
+	apply(ctx, result.Mappings, opts, &result.Stats, &result.Applied)
+
+	// Describe only what was actually done. A dry run applies everything
+	// virtually, so this still previews the full plan.
+	result.After = StructureAfter(absRoot, result.Applied)
 	result.Duration = time.Since(started)
 
 	if err := ctx.Err(); err != nil {
@@ -258,7 +258,7 @@ func uniquePath(path string, reserved map[string]struct{}) (string, error) {
 	return "", fmt.Errorf("cannot find a free name for %s", path)
 }
 
-func apply(ctx context.Context, mappings []Mapping, opts Options, stats *Stats) {
+func apply(ctx context.Context, mappings []Mapping, opts Options, stats *Stats, applied *[]Mapping) {
 	created := map[string]struct{}{}
 	for _, m := range mappings {
 		if ctx.Err() != nil {
@@ -268,6 +268,7 @@ func apply(ctx context.Context, mappings []Mapping, opts Options, stats *Stats) 
 		if opts.DryRun {
 			stats.FilesProcessed++
 			stats.BytesMoved += m.Size
+			*applied = append(*applied, m)
 			continue
 		}
 
@@ -290,7 +291,20 @@ func apply(ctx context.Context, mappings []Mapping, opts Options, stats *Stats) 
 
 		stats.FilesProcessed++
 		stats.BytesMoved += m.Size
+		*applied = append(*applied, m)
 	}
+}
+
+// StructureAfter builds the display structure for a set of completed moves.
+// It is exported so history records can describe exactly what happened.
+func StructureAfter(root string, mappings []Mapping) map[string][]string {
+	structure := map[string][]string{}
+	for _, m := range mappings {
+		key := relativeKey(root, filepath.Dir(m.TargetPath))
+		structure[key] = append(structure[key], filepath.Base(m.TargetPath))
+	}
+	sortStructure(structure)
+	return structure
 }
 
 func samePath(a, b string) bool {

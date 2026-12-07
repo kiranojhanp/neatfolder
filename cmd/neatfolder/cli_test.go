@@ -504,3 +504,37 @@ func TestQuietSuppressesSummary(t *testing.T) {
 		t.Errorf("quiet output contained a summary:\n%s", r.out())
 	}
 }
+
+func TestUndoPartialFailureExitsNonZero(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(t.TempDir(), "history.db")
+	writeFile(t, filepath.Join(dir, "photo.png"), "img")
+	writeFile(t, filepath.Join(dir, "notes.md"), "doc")
+
+	organize := newRunner()
+	if err := organize.run(dir, "--yes", "--db", db, "--quiet"); err != nil {
+		t.Fatalf("organize: %v", err)
+	}
+
+	// Simulate the user moving one organised file away.
+	if err := os.Rename(filepath.Join(dir, "images", "photo.png"), filepath.Join(t.TempDir(), "p.png")); err != nil {
+		t.Fatalf("moving file: %v", err)
+	}
+
+	r := newRunner()
+	err := r.run("undo", "--db", db, "--no-color")
+	if err == nil {
+		t.Fatal("a partial undo exited successfully")
+	}
+
+	var exit *exitError
+	if !asExitError(err, &exit) || exit.code != 1 {
+		t.Errorf("error %v = exit %v, want exit 1", err, exit)
+	}
+	if !strings.Contains(r.out(), "could not be restored") {
+		t.Errorf("output %q should explain that some files could not be restored", r.out())
+	}
+	if !strings.Contains(r.out(), "photo.png") {
+		t.Errorf("output %q should name the file that failed", r.out())
+	}
+}

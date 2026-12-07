@@ -39,8 +39,8 @@ CASES = [
     (
         "version: swap version and commit",
         "cmd/neatfolder/version.go",
-        'fmt.Fprintf(a.out, "neatfolder %s (commit: %s, built: %s)\\n", version, commit, date)',
-        'fmt.Fprintf(a.out, "neatfolder %s (commit: %s, built: %s)\\n", commit, version, date)',
+        'fmt.Fprintf(a.out, "neatfolder %s (commit: %s, built: %s)\\n", effective, revision, date)',
+        'fmt.Fprintf(a.out, "neatfolder %s (commit: %s, built: %s)\\n", revision, effective, date)',
         "./cmd/neatfolder",
         "TestVersionCommand",
     ),

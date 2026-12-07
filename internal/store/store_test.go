@@ -485,3 +485,172 @@ func TestDataSurvivesReopen(t *testing.T) {
 		t.Errorf("history after reopen = %+v, want one record for /tmp/persisted", history)
 	}
 }
+
+func TestRecordFromResultUsesOnlyAppliedMappings(t *testing.T) {
+	first := organize.Mapping{
+		SourcePath: "/tmp/demo/a.png",
+		TargetPath: "/tmp/demo/images/a.png",
+		Size:       1,
+	}
+	second := organize.Mapping{
+		SourcePath: "/tmp/demo/b.png",
+		TargetPath: "/tmp/demo/images/b.png",
+		Size:       1,
+	}
+
+	result := organize.Result{
+		Root:     "/tmp/demo",
+		Method:   plan.MethodExtension,
+		Mappings: []organize.Mapping{first, second},
+		Applied:  []organize.Mapping{first},
+	}
+
+	record := RecordFromResult(result)
+
+	if len(record.Mappings) != 1 || record.Mappings[0].SourcePath != first.SourcePath {
+		t.Errorf("record Mappings = %+v, want only the applied mapping", record.Mappings)
+	}
+	wantAfter := map[string][]string{"demo/images": {"a.png"}}
+	if !reflect.DeepEqual(record.After, wantAfter) {
+		t.Errorf("record After = %v, want %v (applied only)", record.After, wantAfter)
+	}
+}
+
+func TestUndoWithMissingTargetIsNotReportedAsSuccess(t *testing.T) {
+	s := newStore(t)
+	result, root := organiseRealFiles(t)
+	if _, err := s.Log(RecordFromResult(result)); err != nil {
+		t.Fatalf("Log: %v", err)
+	}
+
+	// The user moved one of the organised files away before undoing.
+	away := filepath.Join(t.TempDir(), "photo-elsewhere.png")
+	if err := os.Rename(filepath.Join(root, "images", "photo.png"), away); err != nil {
+		t.Fatalf("moving photo away: %v", err)
+	}
+
+	outcome, err := s.Undo(0)
+	if err != nil {
+		t.Fatalf("Undo returned error: %v", err)
+	}
+
+	if outcome.Undone {
+		t.Error("a partial undo was reported as a success")
+	}
+	if outcome.FilesRestored != 1 {
+		t.Errorf("FilesRestored = %d, want 1", outcome.FilesRestored)
+	}
+	if len(outcome.Failed) != 1 {
+		t.Errorf("Failed = %v, want one entry for the missing file", outcome.Failed)
+	}
+	if !strings.Contains(strings.Join(outcome.Failed, "\n"), "photo.png") {
+		t.Errorf("Failed = %v, want it to name photo.png", outcome.Failed)
+	}
+
+	// The operation must stay undoable so the user can fix it and retry.
+	history, err := s.History(10, "")
+	if err != nil {
+		t.Fatalf("History: %v", err)
+	}
+	if len(history) != 1 {
+		t.Errorf("history has %d records, want 1 (an incomplete undo must not be logged)", len(history))
+	}
+	stats, err := s.Stats()
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	if stats.AvailableUndos != 1 {
+		t.Errorf("AvailableUndos = %d, want 1 so undo can be retried", stats.AvailableUndos)
+	}
+}
+
+func TestRedoWithMissingSourceIsNotReportedAsSuccess(t *testing.T) {
+	s := newStore(t)
+	result, root := organiseRealFiles(t)
+	if _, err := s.Log(RecordFromResult(result)); err != nil {
+		t.Fatalf("Log: %v", err)
+	}
+	if _, err := s.Undo(0); err != nil {
+		t.Fatalf("Undo: %v", err)
+	}
+
+	// One of the restored files disappears before the redo.
+	away := filepath.Join(t.TempDir(), "notes-elsewhere.md")
+	if err := os.Rename(filepath.Join(root, "notes.md"), away); err != nil {
+		t.Fatalf("moving notes away: %v", err)
+	}
+
+	outcome, err := s.Redo(0)
+	if err != nil {
+		t.Fatalf("Redo returned error: %v", err)
+	}
+
+	if outcome.Redone {
+		t.Error("a partial redo was reported as a success")
+	}
+	if outcome.FilesMoved != 1 {
+		t.Errorf("FilesMoved = %d, want 1", outcome.FilesMoved)
+	}
+	if len(outcome.Failed) != 1 {
+		t.Errorf("Failed = %v, want one entry for the missing file", outcome.Failed)
+	}
+}
+
+func TestUndoRetryCompletesOnceFilesAreReturned(t *testing.T) {
+	s := newStore(t)
+	result, root := organiseRealFiles(t)
+	if _, err := s.Log(RecordFromResult(result)); err != nil {
+		t.Fatalf("Log: %v", err)
+	}
+
+	// One target is missing for the first attempt.
+	away := filepath.Join(t.TempDir(), "photo-elsewhere.png")
+	target := filepath.Join(root, "images", "photo.png")
+	if err := os.Rename(target, away); err != nil {
+		t.Fatalf("moving photo away: %v", err)
+	}
+
+	first, err := s.Undo(0)
+	if err != nil {
+		t.Fatalf("first Undo: %v", err)
+	}
+	if first.Undone {
+		t.Fatal("first undo should report that it was incomplete")
+	}
+
+	// The user puts the file back and retries.
+	if err := os.Rename(away, target); err != nil {
+		t.Fatalf("restoring photo target: %v", err)
+	}
+
+	second, err := s.Undo(0)
+	if err != nil {
+		t.Fatalf("second Undo: %v", err)
+	}
+
+	// The file restored by the first attempt is already in place, not a
+	// failure, so the retry must complete cleanly.
+	if !second.Undone {
+		t.Fatalf("retry did not complete: %s %v", second.Reason, second.Failed)
+	}
+	if len(second.Failed) != 0 {
+		t.Errorf("retry reported failures: %v", second.Failed)
+	}
+	if second.AlreadyRestored != 1 {
+		t.Errorf("AlreadyRestored = %d, want 1", second.AlreadyRestored)
+	}
+
+	for _, name := range []string{"photo.png", "notes.md"} {
+		if _, err := os.Stat(filepath.Join(root, name)); err != nil {
+			t.Errorf("%s was not restored: %v", name, err)
+		}
+	}
+
+	stats, err := s.Stats()
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	if stats.AvailableUndos != 0 {
+		t.Errorf("AvailableUndos = %d after a completed retry, want 0", stats.AvailableUndos)
+	}
+}
