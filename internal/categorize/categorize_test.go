@@ -38,15 +38,22 @@ func TestCategory(t *testing.T) {
 }
 
 func TestCategoryIsCaseInsensitive(t *testing.T) {
-	pairs := [][2]string{
-		{"A.PNG", "a.png"},
-		{"b.MP3", "b.mp3"},
-		{"C.Zip", "c.zip"},
+	// Assert concrete categories, not one call against another: comparing
+	// Category(a) to Category(b) would pass even if both returned "".
+	tests := []struct {
+		filename string
+		want     string
+	}{
+		{"A.PNG", "images"},
+		{"b.MP3", "audio"},
+		{"C.Zip", "archives"},
+		{"Report.PDF", "documents"},
+		{"Main.GO", "others"}, // .go is coloured as code but grouped as others
 	}
-	for _, p := range pairs {
-		if Category(p[0]) != Category(p[1]) {
-			t.Errorf("Category(%q)=%q differs from Category(%q)=%q",
-				p[0], Category(p[0]), p[1], Category(p[1]))
+
+	for _, tt := range tests {
+		if got := Category(tt.filename); got != tt.want {
+			t.Errorf("Category(%q) = %q, want %q", tt.filename, got, tt.want)
 		}
 	}
 }

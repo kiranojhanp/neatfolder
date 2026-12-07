@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -51,12 +52,22 @@ func exists(path string) bool {
 }
 
 func TestVersionCommand(t *testing.T) {
+	// Override the ldflags-injected values so the assertion is exact rather
+	// than "output contains the word neatfolder".
+	oldVersion, oldCommit, oldDate := version, commit, date
+	t.Cleanup(func() { version, commit, date = oldVersion, oldCommit, oldDate })
+	version, commit, date = "1.2.3-test", "abc123", "2026-01-02T03:04:05Z"
+
 	r := newRunner()
 	if err := r.run("version"); err != nil {
 		t.Fatalf("version returned error: %v", err)
 	}
-	if !strings.Contains(r.out(), "neatfolder") {
-		t.Errorf("version output = %q, want it to mention neatfolder", r.out())
+
+	want := "neatfolder 1.2.3-test (commit: abc123, built: 2026-01-02T03:04:05Z)\n" +
+		"go: " + runtime.Version() + "\n"
+
+	if got := r.out(); got != want {
+		t.Errorf("version output =\n%q\nwant:\n%q", got, want)
 	}
 }
 
@@ -268,11 +279,13 @@ func TestPreviewJSONOutput(t *testing.T) {
 	if err := json.Unmarshal([]byte(r.out()), &preview); err != nil {
 		t.Fatalf("preview output is not valid JSON: %v\n%s", err, r.out())
 	}
-	if len(preview.Before) == 0 {
-		t.Error("preview JSON has no before structure")
+
+	base := filepath.Base(dir)
+	if got := preview.Before[base]; len(got) != 1 || got[0] != "photo.png" {
+		t.Errorf("before[%s] = %v, want [photo.png]", base, got)
 	}
-	if len(preview.After) == 0 {
-		t.Error("preview JSON has no after structure")
+	if got := preview.After[base+"/images"]; len(got) != 1 || got[0] != "photo.png" {
+		t.Errorf("after[%s/images] = %v, want [photo.png]", base, got)
 	}
 }
 
@@ -330,16 +343,33 @@ func TestStatsShowsTotals(t *testing.T) {
 	}
 
 	r := newRunner()
-	if err := r.run("stats", "--db", db); err != nil {
+	if err := r.run("stats", "--db", db, "--no-color"); err != nil {
 		t.Fatalf("stats: %v", err)
 	}
-	if !strings.Contains(r.out(), "2") {
-		t.Errorf("stats output %q should report 2 files processed", r.out())
+
+	// Exact lines: a bare "2" would also match the timestamp.
+	for _, want := range []string{
+		"Total operations: 1",
+		"Total files processed: 2",
+		"Total data processed: 6 B",
+		"Available undos: 1",
+		"Available redos: 0",
+	} {
+		if !strings.Contains(r.out(), want) {
+			t.Errorf("stats output missing %q:\n%s", want, r.out())
+		}
 	}
 }
 
 func TestStatsJSONOutput(t *testing.T) {
+	dir := t.TempDir()
 	db := filepath.Join(t.TempDir(), "history.db")
+	writeFile(t, filepath.Join(dir, "photo.png"), "hello")
+
+	organize := newRunner()
+	if err := organize.run(dir, "--yes", "--db", db, "--quiet"); err != nil {
+		t.Fatalf("organize: %v", err)
+	}
 
 	r := newRunner()
 	if err := r.run("stats", "--db", db, "--output", "json"); err != nil {
@@ -347,13 +377,30 @@ func TestStatsJSONOutput(t *testing.T) {
 	}
 
 	var stats struct {
-		TotalOperations int `json:"totalOperations"`
+		TotalOperations     int   `json:"totalOperations"`
+		TotalFilesProcessed int   `json:"totalFilesProcessed"`
+		TotalBytesProcessed int64 `json:"totalBytesProcessed"`
+		AvailableUndos      int   `json:"availableUndos"`
+		AvailableRedos      int   `json:"availableRedos"`
 	}
 	if err := json.Unmarshal([]byte(r.out()), &stats); err != nil {
 		t.Fatalf("stats JSON invalid: %v\n%s", err, r.out())
 	}
-	if stats.TotalOperations != 0 {
-		t.Errorf("TotalOperations = %d, want 0", stats.TotalOperations)
+
+	want := struct {
+		TotalOperations     int
+		TotalFilesProcessed int
+		TotalBytesProcessed int64
+		AvailableUndos      int
+		AvailableRedos      int
+	}{1, 1, 5, 1, 0}
+
+	if stats.TotalOperations != want.TotalOperations ||
+		stats.TotalFilesProcessed != want.TotalFilesProcessed ||
+		stats.TotalBytesProcessed != want.TotalBytesProcessed ||
+		stats.AvailableUndos != want.AvailableUndos ||
+		stats.AvailableRedos != want.AvailableRedos {
+		t.Errorf("stats = %+v, want %+v", stats, want)
 	}
 }
 
@@ -369,7 +416,7 @@ func TestExportWritesFile(t *testing.T) {
 
 	target := filepath.Join(t.TempDir(), "export.json")
 	r := newRunner()
-	if err := r.run("export", target, "--db", db); err != nil {
+	if err := r.run("export", target, "--db", db, "--no-color"); err != nil {
 		t.Fatalf("export: %v", err)
 	}
 
@@ -377,8 +424,32 @@ func TestExportWritesFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading export: %v", err)
 	}
-	if !json.Valid(data) {
-		t.Error("exported file is not valid JSON")
+
+	// Assert the document's contents, not merely that it parses: "{}" is valid
+	// JSON and would pass a json.Valid check.
+	var doc struct {
+		ExportedAt   string `json:"exportedAt"`
+		TotalRecords int    `json:"totalRecords"`
+		History      []struct {
+			Directory      string `json:"directory"`
+			FilesProcessed int    `json:"filesProcessed"`
+		} `json:"history"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("exported file is not valid JSON: %v", err)
+	}
+
+	if doc.ExportedAt == "" {
+		t.Error("exportedAt is empty")
+	}
+	if doc.TotalRecords != 1 || len(doc.History) != 1 {
+		t.Fatalf("export has %d/%d records, want 1/1", doc.TotalRecords, len(doc.History))
+	}
+	if doc.History[0].Directory != dir {
+		t.Errorf("exported directory = %q, want %q", doc.History[0].Directory, dir)
+	}
+	if doc.History[0].FilesProcessed != 1 {
+		t.Errorf("exported FilesProcessed = %d, want 1", doc.History[0].FilesProcessed)
 	}
 }
 

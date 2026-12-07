@@ -4,7 +4,7 @@ COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
 
-.PHONY: build test test-short vet fmt fmt-check tidy install cross clean
+.PHONY: build test vet fmt fmt-check tidy install cross clean mutation
 
 ## build: compile the CLI into bin/neatfolder
 build:
@@ -13,6 +13,10 @@ build:
 ## test: run the full suite with the race detector
 test:
 	go test -race ./...
+
+## mutation: break the code on purpose and confirm the tests catch it
+mutation:
+	python3 scripts/mutation_check.py
 
 ## vet: run static analysis
 vet:

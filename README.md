@@ -187,7 +187,13 @@ make test         # go test -race ./...
 make vet
 make fmt-check
 make cross        # static binaries for darwin/linux/windows
+make mutation     # break the code 15 ways and verify the suite catches each
 ```
+
+`make mutation` is how the tests are kept honest: it patches production code
+with deliberate defects (wrong colour, off-by-one counts, disabled overwrite
+guard, dropped records, and so on) and fails if any test still passes. Every
+mutation is restored afterwards, so the working tree is untouched.
 
 Package layout:
 

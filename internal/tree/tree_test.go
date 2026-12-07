@@ -81,12 +81,6 @@ func TestRenderWrapsLongFileNames(t *testing.T) {
 func TestRenderASCII(t *testing.T) {
 	dirs := map[string][]string{"images": {"a.png"}}
 
-	want := "└── images\n" +
-		"    └── a.png\n"
-	if got := Render(dirs, Options{ASCII: true}); got == want {
-		t.Fatal("ASCII renderer produced ANSI output")
-	}
-
 	wantASCII := "`-- images\n" +
 		"    `-- a.png\n"
 	if got := Render(dirs, Options{ASCII: true}); got != wantASCII {

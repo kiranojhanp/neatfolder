@@ -16,47 +16,72 @@ func TestThemeDisabledEmitsNoEscapeCodes(t *testing.T) {
 	if strings.Contains(rendered, "\x1b[") {
 		t.Errorf("disabled theme emitted escape codes: %q", rendered)
 	}
-	if !strings.Contains(rendered, "done") || !strings.Contains(rendered, "bad") {
-		t.Errorf("disabled theme dropped text: %q", rendered)
+	if rendered != "donebadstrong" {
+		t.Errorf("disabled theme = %q, want text unchanged", rendered)
 	}
 }
 
-func TestThemeEnabledWrapsTextInEscapeCodes(t *testing.T) {
+func TestThemeEnabledWrapsTextInExactPalette(t *testing.T) {
 	theme := NewTheme(false)
 
-	if got := theme.Success("done"); !strings.Contains(got, "\x1b[") {
-		t.Errorf("Success(%q) = %q, want ANSI codes", "done", got)
+	tests := []struct {
+		name string
+		got  string
+		want string
+	}{
+		{"success", theme.Success("done"), "\x1b[32mdone\x1b[0m"},
+		{"warning", theme.Warning("warn"), "\x1b[33mwarn\x1b[0m"},
+		{"error", theme.Error("bad"), "\x1b[31mbad\x1b[0m"},
+		{"info", theme.Info("hi"), "\x1b[36mhi\x1b[0m"},
+		{"bold", theme.Bold("strong"), "\x1b[1mstrong\x1b[0m"},
 	}
-	if got := theme.Bold("strong"); !strings.Contains(got, "\x1b[1m") {
-		t.Errorf("Bold(%q) = %q, want a bold escape", "strong", got)
+
+	for _, tt := range tests {
+		if tt.got != tt.want {
+			t.Errorf("%s = %q, want %q", tt.name, tt.got, tt.want)
+		}
 	}
 }
 
 func TestDirColorClassifiesByKeyword(t *testing.T) {
 	theme := NewTheme(false)
 
-	if got, want := theme.Dir("images"), theme.Image("images"); got != want {
-		t.Errorf("Dir(images) = %q, want the image palette %q", got, want)
+	// Assert the literal escape sequence so the test pins both the keyword
+	// dispatch and the palette. Comparing Dir(x) to Image(x) would still pass
+	// if both were recoloured to the same colour.
+	tests := []struct {
+		dir  string
+		want string
+	}{
+		{"images", "\x1b[38;2;218;112;214mimages\x1b[0m"},
+		{"src-backup", "\x1b[38;2;255;165;0msrc-backup\x1b[0m"}, // code wins over archive
+		{"music", "\x1b[38;2;50;205;50mmusic\x1b[0m"},
+		{"untitled", "\x1b[36muntitled\x1b[0m"}, // info fallback
 	}
-	if got, want := theme.Dir("src-backup"), theme.Code("src-backup"); got != want {
-		t.Errorf("Dir(src-backup) = %q, want the code palette %q", got, want)
-	}
-	if got, want := theme.Dir("untitled"), theme.Info("untitled"); got != want {
-		t.Errorf("Dir(untitled) = %q, want the info palette %q", got, want)
+
+	for _, tt := range tests {
+		if got := theme.Dir(tt.dir); got != tt.want {
+			t.Errorf("Dir(%q) = %q, want %q", tt.dir, got, tt.want)
+		}
 	}
 }
 
 func TestFileColorUsesExtension(t *testing.T) {
 	theme := NewTheme(false)
 
-	if got, want := theme.File("holiday.png"), theme.Image("holiday.png"); got != want {
-		t.Errorf("File(holiday.png) = %q, want image palette %q", got, want)
+	tests := []struct {
+		name string
+		want string
+	}{
+		{"holiday.png", "\x1b[38;2;218;112;214mholiday.png\x1b[0m"},
+		{"main.go", "\x1b[38;2;255;165;0mmain.go\x1b[0m"},
+		{"mystery.zzz", "mystery.zzz"},
 	}
-	if got, want := theme.File("main.go"), theme.Code("main.go"); got != want {
-		t.Errorf("File(main.go) = %q, want code palette %q", got, want)
-	}
-	if got := theme.File("mystery.zzz"); got != "mystery.zzz" {
-		t.Errorf("File(mystery.zzz) = %q, want uncoloured text", got)
+
+	for _, tt := range tests {
+		if got := theme.File(tt.name); got != tt.want {
+			t.Errorf("File(%q) = %q, want %q", tt.name, got, tt.want)
+		}
 	}
 }
 
@@ -69,12 +94,16 @@ func TestWriteSummaryReportsEveryFigure(t *testing.T) {
 	}
 
 	WriteSummary(&buf, stats, 1500*time.Millisecond, true)
-	out := buf.String()
 
-	for _, want := range []string{"12", "1.5 KB", "1.50 seconds", "2"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("summary %q does not mention %q", out, want)
-		}
+	// Exact output: a "contains" check on "2" would also match "12".
+	want := "\nOrganization Summary:\n" +
+		"Files processed: 12\n" +
+		"Total data moved: 1.5 KB\n" +
+		"Time taken: 1.50 seconds\n" +
+		"Directories created: 2\n"
+
+	if got := buf.String(); got != want {
+		t.Errorf("summary =\n%q\nwant:\n%q", got, want)
 	}
 }
 
@@ -95,13 +124,19 @@ func TestWriteSummaryListsErrorsAndSkips(t *testing.T) {
 	}
 
 	WriteSummary(&buf, stats, time.Second, true)
-	out := buf.String()
 
-	if !strings.Contains(out, "cannot move a") {
-		t.Errorf("summary missing error detail: %q", out)
-	}
-	if !strings.Contains(out, "b (dotfile)") {
-		t.Errorf("summary missing skip detail: %q", out)
+	want := "\nOrganization Summary:\n" +
+		"Files processed: 1\n" +
+		"Total data moved: 0 B\n" +
+		"Time taken: 1.00 seconds\n" +
+		"Directories created: 0\n" +
+		"\nErrors encountered:\n" +
+		"- cannot move a\n" +
+		"\nSkipped files:\n" +
+		"- b (dotfile)\n"
+
+	if got := buf.String(); got != want {
+		t.Errorf("summary =\n%q\nwant:\n%q", got, want)
 	}
 }
 
@@ -126,7 +161,10 @@ func TestProgressEnabledWritesAndEndsCleanly(t *testing.T) {
 	progress.Stop()
 
 	out := buf.String()
-	if !strings.Contains(out, "working") {
+	if !strings.HasPrefix(out, "\r") {
+		t.Errorf("progress output %q should start by returning to column 0", out)
+	}
+	if !strings.Contains(out, "working...") {
 		t.Errorf("progress output %q does not mention the message", out)
 	}
 	if !strings.HasSuffix(out, "\n") {

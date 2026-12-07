@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -366,7 +367,7 @@ func TestStatsCountsUndoableAndRedoable(t *testing.T) {
 
 func TestGetReturnsBeforeAndAfterStructures(t *testing.T) {
 	s := newStore(t)
-	result, _ := organiseRealFiles(t)
+	result, root := organiseRealFiles(t)
 	id, err := s.Log(RecordFromResult(result))
 	if err != nil {
 		t.Fatalf("Log: %v", err)
@@ -376,8 +377,23 @@ func TestGetReturnsBeforeAndAfterStructures(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	if len(record.Before) == 0 || len(record.After) == 0 {
-		t.Errorf("structures empty: before=%v after=%v", record.Before, record.After)
+
+	// Exact structures: a length check would still pass if before and after
+	// were swapped or empty maps with one dummy key each.
+	base := filepath.Base(root)
+	wantBefore := map[string][]string{
+		base: {"notes.md", "photo.png"},
+	}
+	wantAfter := map[string][]string{
+		base + "/documents": {"notes.md"},
+		base + "/images":    {"photo.png"},
+	}
+
+	if !reflect.DeepEqual(record.Before, wantBefore) {
+		t.Errorf("Before = %v, want %v", record.Before, wantBefore)
+	}
+	if !reflect.DeepEqual(record.After, wantAfter) {
+		t.Errorf("After = %v, want %v", record.After, wantAfter)
 	}
 }
 

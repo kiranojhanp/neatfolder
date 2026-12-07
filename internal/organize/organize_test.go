@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kiranojhanp/neatfolder/internal/plan"
 )
@@ -225,16 +226,10 @@ func TestRunResolvesNameCollisionsWithoutDataLoss(t *testing.T) {
 		t.Fatalf("collision overwrote data: both files contain %q", firstContent)
 	}
 
-	got := map[string]string{
-		"first":  string(firstContent),
-		"second": string(secondContent),
-	}
-	if got["first"] != "first" && got["first"] != "second" {
-		t.Errorf("unexpected content set: %v", got)
-	}
-	if !((string(firstContent) == "first" && string(secondContent) == "second") ||
-		(string(firstContent) == "second" && string(secondContent) == "first")) {
-		t.Errorf("contents = %q / %q, want both originals preserved", firstContent, secondContent)
+	contents := []string{string(firstContent), string(secondContent)}
+	sort.Strings(contents)
+	if contents[0] != "first" || contents[1] != "second" {
+		t.Errorf("collision contents = %v, want both originals preserved", contents)
 	}
 }
 
@@ -287,7 +282,15 @@ func TestRunFiltersBySize(t *testing.T) {
 
 func TestRunDateMethodCreatesNestedDirectories(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "report.pdf"), "r")
+	path := filepath.Join(root, "report.pdf")
+	writeFile(t, path, "r")
+
+	// Pin the modification time so the expected year/month are exact. A glob
+	// for documents/*/* would pass for any year and month.
+	fixed := time.Date(2021, time.July, 4, 12, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(path, fixed, fixed); err != nil {
+		t.Fatalf("setting mtime: %v", err)
+	}
 
 	if _, err := Run(context.Background(), root, Options{
 		Method: plan.MethodDate, MaxDepth: 5,
@@ -295,12 +298,12 @@ func TestRunDateMethodCreatesNestedDirectories(t *testing.T) {
 		t.Fatalf("Run returned error: %v", err)
 	}
 
-	matches, err := filepath.Glob(filepath.Join(root, "documents", "*", "*", "report.pdf"))
-	if err != nil {
-		t.Fatalf("glob: %v", err)
+	want := filepath.Join(root, "documents", "2021", "07", "report.pdf")
+	if _, err := os.Stat(want); err != nil {
+		t.Errorf("expected the file at %s: %v", want, err)
 	}
-	if len(matches) != 1 {
-		t.Errorf("expected exactly one documents/<year>/<month>/report.pdf, found %v", matches)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("original file still present, stat err = %v", err)
 	}
 }
 
