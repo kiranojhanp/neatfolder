@@ -79,10 +79,18 @@ CASES = [
     (
         "preview json: rename the after key",
         "cmd/neatfolder/organize.go",
-        'After    map[string][]string `json:"after"`',
-        'After    map[string][]string `json:"afterX"`',
+        'After       map[string][]string `json:"after"`',
+        'After       map[string][]string `json:"afterX"`',
         "./cmd/neatfolder",
         "TestPreviewJSONOutput",
+    ),
+    (
+        "json: report a real run as not applied",
+        "cmd/neatfolder/organize.go",
+        'Applied:     applied,',
+        'Applied:     false,',
+        "./cmd/neatfolder",
+        "TestJSONModeAppliesWhenConfirmed",
     ),
     (
         "units: ignore the unit multiplier",

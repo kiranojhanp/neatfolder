@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -536,5 +537,154 @@ func TestUndoPartialFailureExitsNonZero(t *testing.T) {
 	}
 	if !strings.Contains(r.out(), "photo.png") {
 		t.Errorf("output %q should name the file that failed", r.out())
+	}
+}
+
+func TestJSONModeAppliesWhenConfirmed(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(t.TempDir(), "history.db")
+	writeFile(t, filepath.Join(dir, "a.png"), "x")
+
+	r := newRunner()
+	if err := r.run(dir, "--yes", "--output", "json", "--db", db); err != nil {
+		t.Fatalf("json run: %v", err)
+	}
+
+	// JSON output must describe a real run, not silently behave like --dry-run.
+	if !exists(filepath.Join(dir, "images", "a.png")) {
+		t.Fatal("--output json with --yes did not move the file")
+	}
+
+	var result struct {
+		Applied     bool  `json:"applied"`
+		OperationID int64 `json:"operationId"`
+		Mappings    []struct {
+			Source string `json:"source"`
+			Target string `json:"target"`
+		} `json:"mappings"`
+	}
+	if err := json.Unmarshal([]byte(r.out()), &result); err != nil {
+		t.Fatalf("json run output invalid: %v\n%s", err, r.out())
+	}
+	if !result.Applied {
+		t.Error("applied = false, want true")
+	}
+	if result.OperationID == 0 {
+		t.Error("operationId = 0, want the logged operation id")
+	}
+	if len(result.Mappings) != 1 {
+		t.Errorf("mappings = %d, want 1", len(result.Mappings))
+	}
+}
+
+func TestJSONDryRunDoesNotApply(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(t.TempDir(), "history.db")
+	writeFile(t, filepath.Join(dir, "a.png"), "x")
+
+	r := newRunner()
+	if err := r.run(dir, "--dry-run", "--output", "json", "--db", db); err != nil {
+		t.Fatalf("json dry run: %v", err)
+	}
+
+	if !exists(filepath.Join(dir, "a.png")) {
+		t.Error("--dry-run moved the file")
+	}
+	if exists(filepath.Join(dir, "images")) {
+		t.Error("--dry-run created the target directory")
+	}
+
+	var result struct {
+		Applied bool `json:"applied"`
+	}
+	if err := json.Unmarshal([]byte(r.out()), &result); err != nil {
+		t.Fatalf("json output invalid: %v\n%s", err, r.out())
+	}
+	if result.Applied {
+		t.Error("applied = true for a dry run")
+	}
+}
+
+func TestQuietSuppressesPreviewTrees(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(t.TempDir(), "history.db")
+	writeFile(t, filepath.Join(dir, "a.png"), "x")
+
+	r := newRunner()
+	if err := r.run(dir, "--yes", "--quiet", "--db", db); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	for _, noisy := range []string{"Before:", "After (dry run):", "Previewing organization"} {
+		if strings.Contains(r.out(), noisy) {
+			t.Errorf("quiet output still contains %q:\n%s", noisy, r.out())
+		}
+	}
+	if !strings.Contains(r.out(), "Organization complete") {
+		t.Errorf("quiet output should still confirm the result:\n%s", r.out())
+	}
+}
+
+func TestPlanOutputDescribesEachMove(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(t.TempDir(), "history.db")
+	writeFile(t, filepath.Join(dir, "a.png"), "x")
+	writeFile(t, filepath.Join(dir, ".hidden"), "h")
+
+	r := newRunner()
+	if err := r.run(dir, "--dry-run", "--output", "plan", "--no-color", "--db", db); err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+
+	out := r.out()
+	if !strings.HasPrefix(out, "PLAN ") {
+		t.Errorf("plan output should start with PLAN:\n%s", out)
+	}
+	if !strings.Contains(out, "  move   a.png -> images/a.png") {
+		t.Errorf("plan missing the exact move line:\n%s", out)
+	}
+	if !strings.Contains(out, "  skip   ") || !strings.Contains(out, ".hidden") {
+		t.Errorf("plan should list the skipped dotfile:\n%s", out)
+	}
+	if !strings.Contains(out, "1 to move") {
+		t.Errorf("plan should total the moves:\n%s", out)
+	}
+}
+
+func TestPlanOutputMarksCollisionsAsRenames(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(t.TempDir(), "history.db")
+	writeFile(t, filepath.Join(dir, "one", "dup.txt"), "first")
+	writeFile(t, filepath.Join(dir, "two", "dup.txt"), "second")
+
+	r := newRunner()
+	if err := r.run(dir, "--recursive", "--dry-run", "--output", "plan", "--no-color", "--db", db); err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+
+	out := r.out()
+	if !strings.Contains(out, "  rename dup.txt -> documents/dup (1).txt") {
+		t.Errorf("plan should show the collision rename:\n%s", out)
+	}
+}
+
+func TestLargePreviewIsTruncated(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(t.TempDir(), "history.db")
+	for i := 0; i < 80; i++ {
+		writeFile(t, filepath.Join(dir, fmt.Sprintf("f%02d.png", i)), "x")
+	}
+
+	r := newRunner()
+	if err := r.run(dir, "--dry-run", "--no-color", "--db", db); err != nil {
+		t.Fatalf("preview: %v", err)
+	}
+
+	out := r.out()
+	if !strings.Contains(out, "more entries") {
+		t.Errorf("large preview was not truncated:\n%s", out)
+	}
+	if lines := strings.Count(out, "\n"); lines > 150 {
+		t.Errorf("preview printed %d lines, want a bounded amount", lines)
 	}
 }

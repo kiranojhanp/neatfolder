@@ -114,7 +114,7 @@ func TestScanRespectsMaxDepth(t *testing.T) {
 	}
 }
 
-func TestScanSkipsDotfilesAndDotDirectories(t *testing.T) {
+func TestScanSkipsDotDirectoriesButReturnsDotfiles(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "visible.txt"), "v")
 	writeFile(t, filepath.Join(root, ".hidden.txt"), "h")
@@ -127,8 +127,38 @@ func TestScanSkipsDotfilesAndDotDirectories(t *testing.T) {
 		t.Fatalf("Scan returned error: %v", err)
 	}
 
-	if len(files) != 1 || filepath.Base(files[0]) != "visible.txt" {
-		t.Errorf("Scan = %v, want only visible.txt", files)
+	// Dotfiles are handed to the planner so it can report them as skipped;
+	// dot directories are never descended into.
+	var names []string
+	for _, file := range files {
+		names = append(names, filepath.Base(file))
+	}
+	sort.Strings(names)
+
+	want := []string{".hidden.txt", "visible.txt"}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Errorf("Scan = %v, want %v", names, want)
+	}
+}
+
+func TestRunReportsIgnoredDotfiles(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "visible.txt"), "v")
+	writeFile(t, filepath.Join(root, ".hidden.txt"), "h")
+
+	result, err := Run(context.Background(), root, Options{
+		Method: plan.MethodExtension, MaxDepth: 5, IgnoreDotfiles: true,
+	})
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+
+	mustExist(t, filepath.Join(root, ".hidden.txt"))
+	if len(result.Mappings) != 1 {
+		t.Errorf("Mappings = %d, want 1 (the dotfile must not move)", len(result.Mappings))
+	}
+	if joined := strings.Join(result.Stats.Skipped, "\n"); !strings.Contains(joined, ".hidden.txt") {
+		t.Errorf("Skipped = %v, want it to name the dotfile", result.Stats.Skipped)
 	}
 }
 

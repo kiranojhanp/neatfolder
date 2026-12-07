@@ -110,9 +110,8 @@ func Scan(root string, opts Options) ([]string, error) {
 			return nil
 		}
 
-		if opts.IgnoreDotfiles && strings.HasPrefix(entry.Name(), ".") {
-			return nil
-		}
+		// Dotfiles are returned so the planner can report them as skipped
+		// instead of dropping them silently. Dot directories are not walked.
 		if opts.MaxDepth > 0 && depth > opts.MaxDepth {
 			return nil
 		}

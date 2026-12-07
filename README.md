@@ -110,11 +110,43 @@ neatfolder . --method size --min-size 1KB --max-size 100MB
 | `-y, --yes`           | `false`    | Skip the confirmation prompt                        |
 | `--no-dry-run`        | `false`    | Deprecated alias for `--yes`                        |
 | `-v, --verbose`       | `true`     | Print the summary                                   |
-| `-q, --quiet`         | `false`    | Suppress the summary and spinner                    |
-| `--output`            | `text`     | `text` or `json`                                    |
+| `-q, --quiet`         | `false`    | Suppress the preview, summary and spinner           |
+| `--output`            | `text`     | `text`, `plan` or `json`                            |
 | `--no-color`          | `false`    | Disable colour (also honours `NO_COLOR`)            |
 | `--db`                | user config| History database location                           |
 | `--config`            | user config| Explicit config file                                |
+
+## Checking what it will do
+
+`--output plan` prints one line per decision. It is the lowest-noise way to
+review a run, and the line format is stable enough to diff:
+
+```console
+$ neatfolder ~/Downloads --recursive --dry-run --output plan
+PLAN /Users/you/Downloads
+  move   invoice.pdf -> documents/invoice.pdf
+  rename dup.txt -> documents/dup (1).txt
+  move   photo.png -> images/photo.png
+  skip   /Users/you/Downloads/.DS_Store (dotfile)
+5 files: 4 to move, 1 skipped, 0 errors
+```
+
+`move` goes where you expect. `rename` means two files shared a name and the
+second was given a numeric suffix instead of overwriting the first. `skip`
+always carries a reason.
+
+To verify mechanically, ask for JSON, apply, then compare:
+
+```bash
+neatfolder ~/Downloads --dry-run --output json > plan.json
+neatfolder ~/Downloads --yes --quiet
+jq -r '.mappings[] | "\(.source)	\(.target)"' plan.json | while IFS=$'	' read -r src dst; do
+  [ -e "$dst" ] && { [ ! -e "$src" ] || [ "$src" = "$dst" ]; } || echo "MISMATCH: $src"
+done
+```
+
+A real run reports `"applied": true`, the moves that actually happened, and the
+operation id for `undo`.
 
 ## History, undo and redo
 

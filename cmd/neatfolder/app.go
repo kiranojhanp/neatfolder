@@ -125,7 +125,7 @@ prompt or pass --yes, and every operation is recorded so it can be undone.`,
 	persistent := root.PersistentFlags()
 	persistent.String("db", "", "history database path (default: user config directory)")
 	persistent.String("config", "", "config file (default: <config-dir>/neatfolder/config.yaml)")
-	persistent.String("output", "text", "output format: text|json")
+	persistent.String("output", "text", "output format: text|plan|json")
 	persistent.Bool("no-color", false, "disable colour output")
 
 	root.AddCommand(
@@ -173,6 +173,12 @@ func (a *app) initConfig(cmd *cobra.Command, _ []string) error {
 	// the whole command tree.
 	if err := v.BindPFlags(cmd.Flags()); err != nil {
 		return fmt.Errorf("binding flags: %w", err)
+	}
+
+	switch format := v.GetString("output"); format {
+	case "text", "plan", "json":
+	default:
+		return usageErrorf("invalid --output %q: use text, plan or json", format)
 	}
 
 	a.noColor = v.GetBool("no-color") || ui.ColorDisabled()
